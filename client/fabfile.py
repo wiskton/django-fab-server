@@ -506,11 +506,12 @@ def _project_has_celery(conn, target):
 
 @task
 def fix_supervisor(c, app_type=None, port="8002", command="", celery=None):
-    """Atualiza o supervisor.ini no servidor (suporta Python, Node.js/NPM e, pra Python,
-    Celery worker+beat) e reinicia. `celery` é auto-detectado (requirements.txt/Pipfile)
-    se não for passado explicitamente (`fab fix-supervisor --celery=true/false`)."""
+    """Atualiza a configuração do Supervisor no servidor (/etc/supervisor/conf.d/<conta>.conf,
+    exclusivo root; suporta Python, Node.js/NPM e, pra Python, Celery worker+beat) e reinicia.
+    `celery` é auto-detectado (requirements.txt/Pipfile) se não for passado explicitamente
+    (`fab fix-supervisor --celery=true/false`)."""
     t = _get_app_type(explicit_type=app_type, interactive=False)
-    log(f"Atualizando /home/{username}/supervisor.ini no servidor ({t})")
+    log(f"Atualizando configuração do Supervisor para '{username}' no servidor ({t})")
     conn = get_connection()
     target = _project_path(conn)
 
@@ -542,7 +543,7 @@ stdout_logfile_backups=5
 stderr_logfile=/home/{username}/logs/{username}_error.log
 stderr_logfile_maxbytes=10MB
 stderr_logfile_backups=5
-environment=PORT="{port}",NODE_ENV="production",PATH="/usr/local/bin:/usr/bin:/bin",LANG="pt_BR.UTF-8",LC_ALL="pt_BR.UTF-8"
+environment=HOST="127.0.0.1",BIND_HOST="127.0.0.1",PORT="{port}",NODE_ENV="production",PATH="/usr/local/bin:/usr/bin:/bin",LANG="pt_BR.UTF-8",LC_ALL="pt_BR.UTF-8"
 """
     elif use_celery:
         cmd = command or f"/home/{username}/env/bin/gunicorn --chdir /home/{username}/project --pythonpath /home/{username}/project -b 127.0.0.1:{port} --workers 3 --timeout 120 --keep-alive 5 config.wsgi:application"
@@ -636,8 +637,19 @@ stderr_logfile_maxbytes=10MB
 stderr_logfile_backups=5
 environment=PYTHONPATH="/home/{username}/project",LANG="pt_BR.UTF-8",LC_ALL="pt_BR.UTF-8"
 """
-    conn.run(f"cat << 'EOF' > /home/{username}/supervisor.ini\n{ini_content}\nEOF")
     root = get_root_connection()
+    detect = root.run(
+        "for d in /etc/supervisor/conf.d /etc/supervisord.d /etc/supervisor.d; do "
+        "if [ -d \"$d\" ]; then echo \"$d\"; break; fi; done",
+        hide=True,
+        warn=True,
+    )
+    supervisor_dir = (getattr(detect, "stdout", "") or "").strip() or "/etc/supervisor/conf.d"
+    supervisor_dest = f"{supervisor_dir}/{username}.conf"
+    root.run(f"mkdir -p {supervisor_dir}")
+    root.run(f"cat << 'EOF' > {supervisor_dest}\n{ini_content}\nEOF")
+    root.run(f"chown root:root {supervisor_dest} && chmod 644 {supervisor_dest}")
+    root.run(f"rm -f /home/{username}/supervisor.ini", warn=True)
     root.run("supervisorctl reread", warn=True)
     root.run("supervisorctl update", warn=True)
     restart(c)

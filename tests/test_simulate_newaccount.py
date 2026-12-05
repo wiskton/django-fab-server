@@ -99,7 +99,7 @@ def test_simulate_new_python_site_creation(server_fabfile, monkeypatch):
     # enviou os 3 arquivos de configuração esperados para o fluxo python
     destinations = {remote for remote, _content in recorder.put_calls}
     assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
-    assert any(d.startswith("/tmp/supervisor.ini") for d in destinations)
+    assert any(d.startswith("/tmp/acmesite.conf") for d in destinations)
     assert any(d.startswith("/tmp/.bash_login") for d in destinations)
 
     # o SQL do banco foi enviado por arquivo (SFTP), nunca na linha de comando
@@ -136,8 +136,11 @@ def test_simulate_new_python_site_creation(server_fabfile, monkeypatch):
     # registrou e atualizou no supervisor sem reiniciar todos os projetos
     assert "supervisorctl reread" in recorder.sudo_calls
     assert "supervisorctl update" in recorder.sudo_calls
-    # arquivos permanecem exclusivamente na home do usuário (/home/acmesite/)
-    assert not any("/etc/supervisor/conf.d" in cmd for cmd in recorder.sudo_calls)
+    # configuração do supervisor fica em diretório exclusivo do root (/etc/supervisor/conf.d/)
+    assert any("/etc/supervisor/conf.d/acmesite.conf" in cmd for cmd in recorder.sudo_calls)
+    assert "chown root:root /etc/supervisor/conf.d/acmesite.conf" in recorder.sudo_calls
+    assert "chmod 644 /etc/supervisor/conf.d/acmesite.conf" in recorder.sudo_calls
+    assert not any("/home/acmesite/supervisor.ini" in cmd for cmd in recorder.sudo_calls)
 
     # testou e recarregou nginx sem reiniciar
     assert "nginx -t" in recorder.sudo_calls
@@ -181,17 +184,18 @@ def test_simulate_new_npm_ssr_site_creation(server_fabfile, monkeypatch):
     assert "mkdir /home/nodeapp/logs" in recorder.sudo_calls
     assert "mkdir -p /home/nodeapp/project" in recorder.sudo_calls
 
-    # enviou os arquivos de configuracao esperados (nginx.conf a partir de nginx_node.conf e supervisor.ini)
+    # enviou os arquivos de configuracao esperados (nginx.conf e /etc/supervisor/conf.d/nodeapp.conf)
     destinations = {remote for remote, _content in recorder.put_calls}
     assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
-    assert any(d.startswith("/tmp/supervisor.ini") for d in destinations)
+    assert any(d.startswith("/tmp/nodeapp.conf") for d in destinations)
 
-    # supervisor.ini contém o comando e porta corretos
+    # nodeapp.conf contém o comando, bind localhost e porta corretos
     supervisor_contents = [
-        content for remote, content in recorder.put_calls if "supervisor.ini" in remote
+        content for remote, content in recorder.put_calls if "nodeapp.conf" in remote
     ]
     assert any("command=npm run start" in c for c in supervisor_contents)
     assert any('PORT="8070"' in c for c in supervisor_contents)
+    assert any('HOST="127.0.0.1"' in c for c in supervisor_contents)
 
     # ajustou permissoes com isolamento (750) e atualizou servicos sem reiniciar globalmente
     assert "chown -R nodeapp:nodeapp /home/nodeapp" in recorder.sudo_calls
@@ -200,8 +204,10 @@ def test_simulate_new_npm_ssr_site_creation(server_fabfile, monkeypatch):
     assert "visudo -cf /etc/sudoers.d/nodeapp" in recorder.sudo_calls
     assert "supervisorctl reread" in recorder.sudo_calls
     assert "supervisorctl update" in recorder.sudo_calls
-    # arquivos permanecem exclusivamente na home do usuário (/home/nodeapp/)
-    assert not any("/etc/supervisor/conf.d" in cmd for cmd in recorder.sudo_calls)
+    # configuração do supervisor fica em diretório exclusivo do root (/etc/supervisor/conf.d/)
+    assert any("/etc/supervisor/conf.d/nodeapp.conf" in cmd for cmd in recorder.sudo_calls)
+    assert "chown root:root /etc/supervisor/conf.d/nodeapp.conf" in recorder.sudo_calls
+    assert not any("/home/nodeapp/supervisor.ini" in cmd for cmd in recorder.sudo_calls)
     assert "nginx -t" in recorder.sudo_calls
     assert "systemctl reload nginx" in recorder.sudo_calls
 
@@ -242,9 +248,10 @@ def test_simulate_new_npm_static_site_creation(server_fabfile, monkeypatch):
     assert "mkdir -p /home/reactspa/project/dist" in recorder.sudo_calls
     assert "mkdir -p /home/reactspa/public_html" in recorder.sudo_calls
 
-    # enviou nginx.conf a partir de nginx_npm_static.conf (e NÃO enviou supervisor.ini)
+    # enviou nginx.conf a partir de nginx_npm_static.conf (e NÃO enviou configuração do Supervisor)
     destinations = {remote for remote, _content in recorder.put_calls}
     assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
+    assert not any(d.startswith("/tmp/reactspa.conf") for d in destinations)
     assert not any(d.startswith("/tmp/supervisor.ini") for d in destinations)
 
     # nginx.conf tem root /home/reactspa/project/dist/
@@ -296,9 +303,10 @@ def test_simulate_new_php_site_creation(server_fabfile, monkeypatch):
     assert "mkdir /home/phpsite/logs" in recorder.sudo_calls
     assert "mkdir /home/phpsite/public_html/" in recorder.sudo_calls
 
-    # enviou nginx.conf (a partir de nginx_php.conf) e NÃO supervisor.ini
+    # enviou nginx.conf (a partir de nginx_php.conf) e NÃO enviou configuração do Supervisor
     destinations = {remote for remote, _content in recorder.put_calls}
     assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
+    assert not any(d.startswith("/tmp/phpsite.conf") for d in destinations)
     assert not any(d.startswith("/tmp/supervisor.ini") for d in destinations)
 
     # nginx.conf tem root /home/phpsite/public_html/ e fastcgi_pass

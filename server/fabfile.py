@@ -541,10 +541,15 @@ def newserver(c):
 
     # supervisor
     supervisor_conf_path = _SUPERVISOR_CONF_PATH_BY_FAMILY[cfg.os_family]
+    supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY[cfg.os_family]
+    cfg.supervisor_conf_d_path = supervisor_dir
+    conn.sudo("mkdir -p {0}".format(supervisor_dir))
+    conn.sudo("chown root:root {0}".format(supervisor_dir))
+    conn.sudo("chmod 755 {0}".format(supervisor_dir))
     print(yellow("supervisor - Alterando arquivo {0}".format(supervisor_conf_path)))
     write_file("supervisord_server.conf", supervisor_conf_path)
-    supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY[cfg.os_family]
-    conn.sudo("mkdir -p {0}".format(supervisor_dir))
+    conn.sudo("chown root:root {0}".format(supervisor_conf_path))
+    conn.sudo("chmod 644 {0}".format(supervisor_conf_path))
     _install_supervisorctl_restricted(conn)
     # seguranca e isolamento estrito do sistema de arquivos
     conn.sudo("chmod 0711 /home")
@@ -650,10 +655,16 @@ def newaccount(c):
     conn.sudo("touch /home/{0}/logs/access.log".format(cfg.conta))
     conn.sudo("touch /home/{0}/logs/error.log".format(cfg.conta))
 
+    supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
+    supervisor_dest = "{0}/{1}.conf".format(supervisor_dir, cfg.conta)
+
     if lang_id == 1:
         conn.sudo("python3 -m venv /home/{0}/env".format(cfg.conta))
         write_file("nginx.conf", "/home/{0}/nginx.conf".format(cfg.conta))
-        write_file("supervisor.ini", "/home/{0}/supervisor.ini".format(cfg.conta))
+        conn.sudo("mkdir -p {0}".format(supervisor_dir))
+        write_file("supervisor.ini", supervisor_dest)
+        conn.sudo("chown root:root {0}".format(supervisor_dest))
+        conn.sudo("chmod 644 {0}".format(supervisor_dest))
         write_file("bash_login", "/home/{0}/.bash_login".format(cfg.conta))
     elif lang_id == 2:
         php_ini = _PHP_INI_PATH_BY_FAMILY[cfg.os_family]
@@ -679,7 +690,10 @@ def newaccount(c):
         npm_type_id = int(getattr(cfg, "npm_type", 1) or 1)
         if npm_type_id == 1:
             write_file("nginx_node.conf", "/home/{0}/nginx.conf".format(cfg.conta))
-            write_file("supervisor_node.ini", "/home/{0}/supervisor.ini".format(cfg.conta))
+            conn.sudo("mkdir -p {0}".format(supervisor_dir))
+            write_file("supervisor_node.ini", supervisor_dest)
+            conn.sudo("chown root:root {0}".format(supervisor_dest))
+            conn.sudo("chmod 644 {0}".format(supervisor_dest))
             write_file("bash_login", "/home/{0}/.bash_login".format(cfg.conta))
             conn.sudo("mkdir -p /home/{0}/project".format(cfg.conta))
         else:
@@ -719,7 +733,7 @@ def newaccount(c):
     conn.sudo("visudo -cf /etc/sudoers.d/{0}".format(cfg.conta))
 
     # registra nova aplicação no supervisor sem reiniciar processos existentes
-    # a configuração permanece diretamente em /home/{conta}/supervisor.ini
+    # a configuração fica em diretório exclusivo do root ({supervisor_dir}/{conta}.conf)
     if lang_id == 1 or (lang_id == 3 and npm_type_id == 1):
         conn.sudo("supervisorctl reread")
         conn.sudo("supervisorctl update")
@@ -901,14 +915,33 @@ def migrate_account(c, conta=None):
     from datetime import datetime, timezone
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     backup_dir = "/home/{0}/.backup_migration_{1}".format(conta, ts)
+    supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
+    supervisor_dest = "{0}/{1}.conf".format(supervisor_dir, conta)
+    supervisor_conf_path = _SUPERVISOR_CONF_PATH_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/supervisord.conf")
     conn.sudo("mkdir -p {0}".format(backup_dir))
     conn.sudo("test -f /home/{0}/supervisor.ini && cp /home/{0}/supervisor.ini {1}/supervisor.ini || true".format(conta, backup_dir))
+    conn.sudo("test -f {0} && cp {0} {1}/{2}.conf || true".format(supervisor_dest, backup_dir, conta))
     conn.sudo("test -f /home/{0}/nginx.conf && cp /home/{0}/nginx.conf {1}/nginx.conf || true".format(conta, backup_dir))
     conn.sudo("test -f /etc/sudoers.d/{0} && cp /etc/sudoers.d/{0} {1}/sudoers || true".format(conta, backup_dir))
     log("Backup de segurança criado em {0}".format(backup_dir), green)
 
-    # 2. Instalação do supervisorctl-restricted
+    # 2. Instalação do supervisorctl-restricted e endurecimento do Supervisor (root-only)
     _install_supervisorctl_restricted(conn)
+    conn.sudo("mkdir -p {0}".format(supervisor_dir))
+    conn.sudo("chown root:root {0}".format(supervisor_dir))
+    conn.sudo("chmod 755 {0}".format(supervisor_dir))
+    conn.sudo("test -S /var/run/supervisor.sock && chmod 0700 /var/run/supervisor.sock || true")
+    conn.sudo(
+        "test -f {0} && sed -i 's|^chmod=0777|chmod=0700|' {0} && sed -i 's|^files = /home/\\*/supervisor.ini|files = {1}/*.conf|' {0} || true".format(
+            supervisor_conf_path, supervisor_dir
+        )
+    )
+    # Migra /home/{conta}/supervisor.ini para diretório exclusivo do root ({supervisor_dir}/{conta}.conf)
+    conn.sudo(
+        "if [ -f /home/{0}/supervisor.ini ]; then cp /home/{0}/supervisor.ini {1} && chown root:root {1} && chmod 644 {1} && rm -f /home/{0}/supervisor.ini; fi".format(
+            conta, supervisor_dest
+        )
+    )
 
     # 3. Criação da regra de sudoers restrita
     cfg.conta = conta
@@ -934,7 +967,6 @@ def migrate_account(c, conta=None):
     conn.sudo("test -f /home/{0}/.ssh/authorized_keys && chmod 600 /home/{0}/.ssh/authorized_keys || true".format(conta))
 
     # 5. Reread e update no Supervisor (sem reiniciar processos ativos dos demais projetos)
-    # A configuracao permanece exclusivamente em /home/{conta}/supervisor.ini
     conn.sudo("supervisorctl reread")
     conn.sudo("supervisorctl update")
 
@@ -957,9 +989,16 @@ def migrate_all_projects(c, yes=False):
         return
 
     users = [u.strip() for u in res.stdout.splitlines() if u.strip()]
+    supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
     migrated = []
     for u in users:
-        chk = conn.sudo("test -f /home/{0}/supervisor.ini || test -f /home/{0}/nginx.conf".format(u), warn=True, hide=True)
+        chk = conn.sudo(
+            "test -f /home/{0}/supervisor.ini || test -f {1}/{0}.conf || test -f /home/{0}/nginx.conf".format(
+                u, supervisor_dir
+            ),
+            warn=True,
+            hide=True,
+        )
         if chk.ok:
             migrated.append(u)
 
@@ -988,11 +1027,18 @@ def rollback_migration(c, conta=None):
     log("Iniciando rollback para o projeto {0}...".format(conta), yellow)
     conn.sudo("chmod 755 /home/{0}".format(conta))
 
+    supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
+    supervisor_dest = "{0}/{1}.conf".format(supervisor_dir, conta)
+
     res = conn.sudo("ls -d /home/{0}/.backup_migration_* 2>/dev/null | sort | tail -n 1".format(conta), hide=True, warn=True)
     if res.ok and res.stdout.strip():
         last_backup = res.stdout.strip()
         log("Restaurando arquivos a partir de {0}...".format(last_backup), yellow)
-        conn.sudo("test -f {0}/supervisor.ini && cp {0}/supervisor.ini /home/{1}/supervisor.ini || true".format(last_backup, conta))
+        conn.sudo(
+            "if [ -f {0}/{1}.conf ]; then cp {0}/{1}.conf {2} && chown root:root {2} && chmod 644 {2}; elif [ -f {0}/supervisor.ini ]; then cp {0}/supervisor.ini {2} && chown root:root {2} && chmod 644 {2}; fi".format(
+                last_backup, conta, supervisor_dest
+            )
+        )
         conn.sudo("test -f {0}/sudoers && cp {0}/sudoers /etc/sudoers.d/{1} || true".format(last_backup, conta))
         conn.sudo("supervisorctl reread && supervisorctl update", warn=True)
         log("✔ Arquivos restaurados a partir do backup.", green)

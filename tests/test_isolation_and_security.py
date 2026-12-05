@@ -34,8 +34,8 @@ def test_supervisord_server_conf_restricts_socket_to_root(inc_dir):
     assert "chmod=0700" in rendered
     assert "chmod=0777" not in rendered
     assert "chown=root:root" in rendered
-    assert "files = /home/*/supervisor.ini" in rendered
-    assert "/etc/supervisor/conf.d" not in rendered
+    assert "files = /etc/supervisor/conf.d/*.conf" in rendered
+    assert "/home/*/supervisor.ini" not in rendered
 
 
 def test_supervisor_ini_contains_stopasgroup_and_signals(inc_dir):
@@ -206,6 +206,9 @@ def test_migrate_account_creates_backup_and_sets_restricted_isolation(server_fab
     # Verificações de segurança da migração
     assert any("mkdir -p /home/legacysite/.backup_migration_" in c for c in sudo_calls)
     assert any("cp /home/legacysite/supervisor.ini /home/legacysite/.backup_migration_" in c for c in sudo_calls)
+    assert any("cp /home/legacysite/supervisor.ini /etc/supervisor/conf.d/legacysite.conf" in c for c in sudo_calls)
+    assert any("chown root:root /etc/supervisor/conf.d/legacysite.conf" in c for c in sudo_calls)
+    assert any("chmod 0700 /var/run/supervisor.sock" in c for c in sudo_calls)
     assert "chmod 750 /home/legacysite" in sudo_calls
     assert "usermod -a -G legacysite www-data" in sudo_calls
     assert "visudo -cf /etc/sudoers.d/legacysite" in sudo_calls
@@ -213,7 +216,6 @@ def test_migrate_account_creates_backup_and_sets_restricted_isolation(server_fab
     assert "supervisorctl reread" in sudo_calls
     assert "supervisorctl update" in sudo_calls
     assert not any("systemctl restart supervisor" in c for c in sudo_calls)
-    assert not any("cp /home/legacysite/supervisor.ini /etc/supervisor/conf.d" in c for c in sudo_calls)
 
 
 def test_rollback_migration_restores_permissions(server_fabfile, monkeypatch):
@@ -240,7 +242,7 @@ def test_rollback_migration_restores_permissions(server_fabfile, monkeypatch):
         server_fabfile.get_connection.cache_clear()
 
     assert "chmod 755 /home/legacysite" in sudo_calls
-    assert any("cp /home/legacysite/.backup_migration_20260101_120000/supervisor.ini /home/legacysite/supervisor.ini" in c for c in sudo_calls)
+    assert any("/etc/supervisor/conf.d/legacysite.conf" in c and "chown root:root" in c for c in sudo_calls)
     assert "supervisorctl reread && supervisorctl update" in sudo_calls
 
 
@@ -255,16 +257,22 @@ def test_userA_cannot_modify_project_B_configuration(inc_dir):
     # Todos os arquivos do projeto B permanecem estritamente dentro de /home/userB/
 
 
-def test_user_files_stay_strictly_in_user_home_directory(inc_dir):
-    """Garante que todos os arquivos de configuração (supervisor.ini e nginx.conf)
-    são mantidos exclusivamente em /home/{usuario}/ e lidos diretamente de lá."""
+def test_supervisor_configs_isolated_in_root_only_conf_d(inc_dir):
+    """Garante que os arquivos do Supervisor ficam em diretório exclusivo do root
+    (impedindo escalação local para root via edição de supervisor.ini na home)."""
     env = _jinja_env(inc_dir)
     sup_conf = env.get_template("supervisord_server.conf").render(**SAMPLE_CONTEXT)
     nginx_conf = env.get_template("nginx_server.conf").render(**SAMPLE_CONTEXT)
 
-    # Supervisor lê direto das homes dos usuários: files = /home/*/supervisor.ini
-    assert "files = /home/*/supervisor.ini" in sup_conf
-    assert "/etc/supervisor/conf.d" not in sup_conf
+    # Supervisor lê exclusivamente de diretório controlado pelo root
+    assert "files = /etc/supervisor/conf.d/*.conf" in sup_conf
+    assert "/home/*/supervisor.ini" not in sup_conf
+
+    # Multi-distro: suporta /etc/supervisord.d/*.conf (Fedora/RHEL) e /etc/supervisor.d/*.conf (Arch)
+    sup_fedora = env.get_template("supervisord_server.conf").render(
+        supervisor_conf_d_path="/etc/supervisord.d"
+    )
+    assert "files = /etc/supervisord.d/*.conf" in sup_fedora
 
     # Nginx inclui arquivos nginx.conf da home dos usuários
     assert "include /home/*/nginx.conf;" in nginx_conf
@@ -348,4 +356,40 @@ def test_server_reboot_autostart_configuration(inc_dir):
 
     rendered_node = env.get_template("supervisor_node.ini").render(**SAMPLE_CONTEXT)
     assert "autostart=true" in rendered_node
+
+
+def test_client_fix_supervisor_writes_to_root_only_conf_d(client_fabfile, monkeypatch):
+    """Garante que `fab fix-supervisor` grava em /etc/supervisor/conf.d/<conta>.conf via root
+    (nunca em /home/<conta>/supervisor.ini) e remove eventual arquivo legado na home."""
+    user_calls = []
+    root_calls = []
+
+    class FakeUserConn:
+        def run(self, cmd, *args, **kwargs):
+            user_calls.append(cmd)
+            return type("Result", (), {"ok": True, "failed": False, "stdout": ""})()
+
+    class FakeRootConn:
+        def run(self, cmd, *args, **kwargs):
+            root_calls.append(cmd)
+            if "/etc/supervisor/conf.d" in cmd and "for d in" in cmd:
+                return type("Result", (), {"ok": True, "failed": False, "stdout": "/etc/supervisor/conf.d\n"})()
+            return type("Result", (), {"ok": True, "failed": False, "stdout": ""})()
+
+    monkeypatch.setattr(client_fabfile, "get_connection", lambda: FakeUserConn())
+    monkeypatch.setattr(client_fabfile, "get_root_connection", lambda: FakeRootConn())
+    monkeypatch.setattr(client_fabfile, "username", "acmesite")
+    monkeypatch.setattr(client_fabfile, "_project_path", lambda conn: "/home/acmesite/project")
+    monkeypatch.setattr(client_fabfile, "_project_has_celery", lambda conn, target: False)
+    monkeypatch.setattr(client_fabfile, "restart", lambda c: None)
+    monkeypatch.setattr(client_fabfile, "status", lambda c: None)
+
+    client_fabfile.fix_supervisor(Context(), app_type="python", port="8015")
+
+    assert not any("supervisor.ini" in c for c in user_calls)
+    assert any("> /etc/supervisor/conf.d/acmesite.conf" in c for c in root_calls)
+    assert any("chown root:root /etc/supervisor/conf.d/acmesite.conf && chmod 644 /etc/supervisor/conf.d/acmesite.conf" in c for c in root_calls)
+    assert any("rm -f /home/acmesite/supervisor.ini" in c for c in root_calls)
+    assert "supervisorctl reread" in root_calls
+    assert "supervisorctl update" in root_calls
 
