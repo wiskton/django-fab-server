@@ -152,12 +152,15 @@ def log(message):
 
 
 def _detect_domain(conn):
-    """Lê o domínio configurado em ~/nginx.conf (gerado pelo `newaccount` do
-    django-fab-server) — evita precisar de mais uma variável pra configurar à mão.
-    Ignora os `server_name` auxiliares (static./media.) do template Python e funciona
-    também com os templates de PHP (`.dominio`) e Node.js (um `server_name` só)."""
+    """Lê o domínio configurado no vhost Nginx (/etc/nginx/sites-enabled/<conta>.conf,
+    com fallback para sites-available e legado ~/nginx.conf) — evita precisar de mais
+    uma variável pra configurar à mão. Ignora os `server_name` auxiliares (static./media.)
+    do template Python e funciona também com os templates de PHP (`.dominio`) e Node.js."""
     res = conn.run(
-        f"grep -h 'server_name ' /home/{username}/nginx.conf 2>/dev/null "
+        f"grep -h 'server_name ' "
+        f"/etc/nginx/sites-enabled/{username}.conf "
+        f"/etc/nginx/sites-available/{username}.conf "
+        f"/home/{username}/nginx.conf 2>/dev/null "
         "| grep -v 'static\\.' | grep -v 'media\\.' | head -1",
         warn=True, hide=True,
     )
@@ -228,7 +231,7 @@ def health_check(c, wait=5, path="/"):
 
     domain = _detect_domain(conn)
     if not domain:
-        log("AVISO: não consegui detectar o domínio em ~/nginx.conf — pulei a checagem de saúde.")
+        log("AVISO: não consegui detectar o domínio na configuração do Nginx — pulei a checagem de saúde.")
         return None
 
     target_path = path if path.startswith("/") else f"/{path}"

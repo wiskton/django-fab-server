@@ -50,8 +50,8 @@ O **django-fab-server** é uma infraestrutura de automação sem Docker que perm
 
 1. **Isolamento de Usuários Linux e Dados na Home**:
    - Cada projeto possui um usuário Linux exclusivo com sua própria pasta `/home/{usuario}/`.
-   - **Dados da aplicação na home e Supervisor protegido no `/etc`**: ambiente virtual (`env/`), código (`project/`), chaves (`.ssh/`), logs (`logs/`) e `nginx.conf` ficam em `/home/{usuario}/`, enquanto a unidade do Supervisor fica exclusivamente em `/etc/supervisor/conf.d/{usuario}.conf` (`root:root`, `644`) para impedir escalação de privilégio para `root`.
-   - O Supervisor central lê apenas de diretório exclusivo do `root` (`files = /etc/supervisor/conf.d/*.conf` no Debian/Ubuntu, `/etc/supervisord.d/*.conf` no Fedora/RHEL, `/etc/supervisor.d/*.conf` no Arch).
+   - **Dados da aplicação na home e configurações de sistema protegidas no `/etc`**: ambiente virtual (`env/`), código (`project/`), chaves (`.ssh/`) e logs (`logs/`) ficam em `/home/{usuario}/`, enquanto a unidade do Supervisor fica em `/etc/supervisor/conf.d/{usuario}.conf` (`root:root`, `644`) e o vhost do Nginx em `/etc/nginx/sites-available/{usuario}.conf` (`root:{usuario}`, `640`, com symlink em `sites-enabled/`), impedindo que uma conta comprometida altere configurações carregadas como `root`.
+   - O Supervisor central lê apenas de diretório exclusivo do `root` (`files = /etc/supervisor/conf.d/*.conf` no Debian/Ubuntu, `/etc/supervisord.d/*.conf` no Fedora/RHEL, `/etc/supervisor.d/*.conf` no Arch) e o Nginx lê apenas de `/etc/nginx/sites-enabled/*` (nunca `/home/*/nginx.conf`).
    - Permissões estritas `chmod 750 /home/{usuario}` impedem que um usuário visualize ou modifique arquivos de outro projeto.
    - O worker do Nginx (`www-data`, `nginx` ou `http`) é adicionado ao grupo do projeto para ler estáticos e mídia sem abrir o diretório para outros usuários.
    - Chaves SSH protegidas com `chmod 700 /home/{usuario}/.ssh` e `chmod 600 authorized_keys`.
@@ -247,7 +247,7 @@ O comando realiza automaticamente:
 2. Instalação do `/usr/local/bin/supervisorctl-restricted` em `/usr/local/bin` (0755, root:root).
 3. Criação da regra restrita em `/etc/sudoers.d/{conta}` com permissão `0440` (validada com `visudo -cf`).
 4. Ajuste de permissões de isolamento `chmod 750 /home/{conta}` e inclusão do usuário do Nginx no grupo da conta.
-5. Migração da configuração do Supervisor para `/etc/supervisor/conf.d/{conta}.conf` (`root:root`, `644`), endurecimento do socket (`/var/run/supervisor.sock` em `0700`) e remoção do antigo `/home/{conta}/supervisor.ini`.
+5. Migração do Supervisor para `/etc/supervisor/conf.d/{conta}.conf` (`root:root`, `644`), do Nginx para `/etc/nginx/sites-available/{conta}.conf` (`root:{conta}`, `640`, symlink em `sites-enabled/`), endurecimento do socket (`/var/run/supervisor.sock` em `0700`) e remoção dos arquivos legados na home.
 6. Atualização no Supervisor via `supervisorctl reread && supervisorctl update` **sem reiniciar outros projetos**.
 7. Teste de status executado como o próprio usuário da conta.
 
@@ -283,7 +283,7 @@ O script cria:
 - Usuário Linux `apploja` com home `chmod 750`
 - Grupo `apploja` com `www-data` associado
 - Virtualenv Python 3 em `/home/apploja/env`
-- Configuração Nginx em `/home/apploja/nginx.conf`
+- Configuração Nginx em `/etc/nginx/sites-available/apploja.conf` (`root:apploja`, `640`) + link em `/etc/nginx/sites-enabled/apploja.conf`
 - Configuração Supervisor em `/etc/supervisor/conf.d/apploja.conf` (`root:root`, `644`)
 - Permissão de controle restrito em `/etc/sudoers.d/apploja`
 - Banco de dados MySQL e usuário local `apploja`

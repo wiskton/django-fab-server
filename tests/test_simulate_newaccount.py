@@ -96,11 +96,15 @@ def test_simulate_new_python_site_creation(server_fabfile, monkeypatch):
     # criou o virtualenv python3 (não o antigo `virtualenv --no-site-packages`)
     assert "python3 -m venv /home/acmesite/env" in recorder.sudo_calls
 
-    # enviou os 3 arquivos de configuração esperados para o fluxo python
+    # enviou os arquivos de configuração esperados para o fluxo python (vhost Nginx + Supervisor + .bash_login)
     destinations = {remote for remote, _content in recorder.put_calls}
-    assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
     assert any(d.startswith("/tmp/acmesite.conf") for d in destinations)
     assert any(d.startswith("/tmp/.bash_login") for d in destinations)
+    assert any("/etc/nginx/sites-available/acmesite.conf" in cmd for cmd in recorder.sudo_calls)
+    assert "chown root:acmesite /etc/nginx/sites-available/acmesite.conf" in recorder.sudo_calls
+    assert "chmod 640 /etc/nginx/sites-available/acmesite.conf" in recorder.sudo_calls
+    assert "ln -sfn /etc/nginx/sites-available/acmesite.conf /etc/nginx/sites-enabled/acmesite.conf" in recorder.sudo_calls
+    assert not any("/home/acmesite/nginx.conf" in cmd for cmd in recorder.sudo_calls)
 
     # o SQL do banco foi enviado por arquivo (SFTP), nunca na linha de comando
     sql_contents = [
@@ -184,12 +188,16 @@ def test_simulate_new_npm_ssr_site_creation(server_fabfile, monkeypatch):
     assert "mkdir /home/nodeapp/logs" in recorder.sudo_calls
     assert "mkdir -p /home/nodeapp/project" in recorder.sudo_calls
 
-    # enviou os arquivos de configuracao esperados (nginx.conf e /etc/supervisor/conf.d/nodeapp.conf)
+    # enviou os arquivos de configuracao esperados (Nginx em sites-available e Supervisor em conf.d)
     destinations = {remote for remote, _content in recorder.put_calls}
-    assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
     assert any(d.startswith("/tmp/nodeapp.conf") for d in destinations)
+    assert any("/etc/nginx/sites-available/nodeapp.conf" in cmd for cmd in recorder.sudo_calls)
+    assert "chown root:nodeapp /etc/nginx/sites-available/nodeapp.conf" in recorder.sudo_calls
+    assert "chmod 640 /etc/nginx/sites-available/nodeapp.conf" in recorder.sudo_calls
+    assert "ln -sfn /etc/nginx/sites-available/nodeapp.conf /etc/nginx/sites-enabled/nodeapp.conf" in recorder.sudo_calls
+    assert not any("/home/nodeapp/nginx.conf" in cmd for cmd in recorder.sudo_calls)
 
-    # nodeapp.conf contém o comando, bind localhost e porta corretos
+    # nodeapp.conf (supervisor) contém o comando, bind localhost e porta corretos
     supervisor_contents = [
         content for remote, content in recorder.put_calls if "nodeapp.conf" in remote
     ]
@@ -248,15 +256,19 @@ def test_simulate_new_npm_static_site_creation(server_fabfile, monkeypatch):
     assert "mkdir -p /home/reactspa/project/dist" in recorder.sudo_calls
     assert "mkdir -p /home/reactspa/public_html" in recorder.sudo_calls
 
-    # enviou nginx.conf a partir de nginx_npm_static.conf (e NÃO enviou configuração do Supervisor)
+    # enviou vhost Nginx em sites-available (e NÃO enviou configuração do Supervisor)
     destinations = {remote for remote, _content in recorder.put_calls}
-    assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
-    assert not any(d.startswith("/tmp/reactspa.conf") for d in destinations)
-    assert not any(d.startswith("/tmp/supervisor.ini") for d in destinations)
+    assert any(d.startswith("/tmp/reactspa.conf") for d in destinations)
+    assert any("/etc/nginx/sites-available/reactspa.conf" in cmd for cmd in recorder.sudo_calls)
+    assert "chown root:reactspa /etc/nginx/sites-available/reactspa.conf" in recorder.sudo_calls
+    assert "chmod 640 /etc/nginx/sites-available/reactspa.conf" in recorder.sudo_calls
+    assert "ln -sfn /etc/nginx/sites-available/reactspa.conf /etc/nginx/sites-enabled/reactspa.conf" in recorder.sudo_calls
+    assert not any("/etc/supervisor/conf.d/reactspa.conf" in cmd for cmd in recorder.sudo_calls)
+    assert not any("/home/reactspa/nginx.conf" in cmd for cmd in recorder.sudo_calls)
 
-    # nginx.conf tem root /home/reactspa/project/dist/
+    # reactspa.conf tem root /home/reactspa/project/dist/
     nginx_contents = [
-        content for remote, content in recorder.put_calls if "nginx.conf" in remote
+        content for remote, content in recorder.put_calls if "reactspa.conf" in remote
     ]
     assert any("root /home/reactspa/project/dist/;" in c for c in nginx_contents)
 
@@ -303,15 +315,19 @@ def test_simulate_new_php_site_creation(server_fabfile, monkeypatch):
     assert "mkdir /home/phpsite/logs" in recorder.sudo_calls
     assert "mkdir /home/phpsite/public_html/" in recorder.sudo_calls
 
-    # enviou nginx.conf (a partir de nginx_php.conf) e NÃO enviou configuração do Supervisor
+    # enviou vhost Nginx em sites-available (e NÃO enviou configuração do Supervisor)
     destinations = {remote for remote, _content in recorder.put_calls}
-    assert any(d.startswith("/tmp/nginx.conf") for d in destinations)
-    assert not any(d.startswith("/tmp/phpsite.conf") for d in destinations)
-    assert not any(d.startswith("/tmp/supervisor.ini") for d in destinations)
+    assert any(d.startswith("/tmp/phpsite.conf") for d in destinations)
+    assert any("/etc/nginx/sites-available/phpsite.conf" in cmd for cmd in recorder.sudo_calls)
+    assert "chown root:phpsite /etc/nginx/sites-available/phpsite.conf" in recorder.sudo_calls
+    assert "chmod 640 /etc/nginx/sites-available/phpsite.conf" in recorder.sudo_calls
+    assert "ln -sfn /etc/nginx/sites-available/phpsite.conf /etc/nginx/sites-enabled/phpsite.conf" in recorder.sudo_calls
+    assert not any("/etc/supervisor/conf.d/phpsite.conf" in cmd for cmd in recorder.sudo_calls)
+    assert not any("/home/phpsite/nginx.conf" in cmd for cmd in recorder.sudo_calls)
 
-    # nginx.conf tem root /home/phpsite/public_html/ e fastcgi_pass
+    # phpsite.conf tem root /home/phpsite/public_html/ e fastcgi_pass
     nginx_contents = [
-        content for remote, content in recorder.put_calls if "nginx.conf" in remote
+        content for remote, content in recorder.put_calls if "phpsite.conf" in remote
     ]
     assert any("root /home/phpsite/public_html/;" in c for c in nginx_contents)
     assert any("fastcgi_pass" in c for c in nginx_contents)

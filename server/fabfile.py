@@ -193,6 +193,20 @@ def _install_supervisorctl_restricted(conn):
     conn.sudo("chmod 755 /usr/local/bin/supervisorctl-restricted")
 
 
+def _install_nginx_vhost(conn, template_name, conta):
+    """Instala vhost Nginx em diretório exclusivo do root (/etc/nginx/sites-available/<conta>.conf)
+    com permissão 640 (root:<conta>) e link simbólico em /etc/nginx/sites-enabled."""
+    avail_dir = "/etc/nginx/sites-available"
+    enabled_dir = cfg.get("nginx_sites_enable_path", "/etc/nginx/sites-enabled")
+    dest = "{0}/{1}.conf".format(avail_dir, conta)
+    link = "{0}/{1}.conf".format(enabled_dir, conta)
+    conn.sudo("mkdir -p {0} {1}".format(avail_dir, enabled_dir))
+    write_file(template_name, dest)
+    conn.sudo("chown root:{0} {1}".format(conta, dest))
+    conn.sudo("chmod 640 {0}".format(dest))
+    conn.sudo("ln -sfn {0} {1}".format(dest, link))
+
+
 def write_file(filename, destination):
     """Renderiza um template Jinja2 de inc/ e envia para o servidor.
     Substitui fabric.contrib.files.upload_template (removido no Fabric 2+)."""
@@ -524,9 +538,15 @@ def newserver(c):
     mysql_restart(c)
 
     # nginx
+    conn = get_connection()
+    conn.sudo("mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled")
+    conn.sudo("chown root:root /etc/nginx/sites-available /etc/nginx/sites-enabled")
+    conn.sudo("chmod 755 /etc/nginx/sites-available /etc/nginx/sites-enabled")
     cfg.nginx_user = _NGINX_USER_BY_FAMILY[cfg.os_family]
     print(yellow("nginx - Alterando arquivo /etc/nginx/nginx.conf"))
     write_file("nginx_server.conf", "/etc/nginx/nginx.conf")
+    conn.sudo("chown root:root /etc/nginx/nginx.conf")
+    conn.sudo("chmod 644 /etc/nginx/nginx.conf")
     nginx_restart(c)
 
     # ftp (proftpd, ou vsftpd no Arch)
@@ -660,7 +680,7 @@ def newaccount(c):
 
     if lang_id == 1:
         conn.sudo("python3 -m venv /home/{0}/env".format(cfg.conta))
-        write_file("nginx.conf", "/home/{0}/nginx.conf".format(cfg.conta))
+        _install_nginx_vhost(conn, "nginx.conf", cfg.conta)
         conn.sudo("mkdir -p {0}".format(supervisor_dir))
         write_file("supervisor.ini", supervisor_dest)
         conn.sudo("chown root:root {0}".format(supervisor_dest))
@@ -684,12 +704,12 @@ def newaccount(c):
         )
 
         cfg.php_fpm_sock = _PHP_FPM_SOCK_BY_FAMILY[cfg.os_family]
-        write_file("nginx_php.conf", "/home/{0}/nginx.conf".format(cfg.conta))
+        _install_nginx_vhost(conn, "nginx_php.conf", cfg.conta)
         conn.sudo("mkdir /home/{0}/public_html/".format(cfg.conta))
     elif lang_id == 3:
         npm_type_id = int(getattr(cfg, "npm_type", 1) or 1)
         if npm_type_id == 1:
-            write_file("nginx_node.conf", "/home/{0}/nginx.conf".format(cfg.conta))
+            _install_nginx_vhost(conn, "nginx_node.conf", cfg.conta)
             conn.sudo("mkdir -p {0}".format(supervisor_dir))
             write_file("supervisor_node.ini", supervisor_dest)
             conn.sudo("chown root:root {0}".format(supervisor_dest))
@@ -697,7 +717,7 @@ def newaccount(c):
             write_file("bash_login", "/home/{0}/.bash_login".format(cfg.conta))
             conn.sudo("mkdir -p /home/{0}/project".format(cfg.conta))
         else:
-            write_file("nginx_npm_static.conf", "/home/{0}/nginx.conf".format(cfg.conta))
+            _install_nginx_vhost(conn, "nginx_npm_static.conf", cfg.conta)
             conn.sudo("mkdir -p /home/{0}/project/dist".format(cfg.conta))
             conn.sudo("mkdir -p /home/{0}/public_html".format(cfg.conta))
 
@@ -888,12 +908,14 @@ def userdel(c, conta=None):
     conn = get_connection()
     supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
     conn.sudo("rm -f {0}/{1}.conf".format(supervisor_dir, conta), warn=True)
+    conn.sudo("rm -f /etc/nginx/sites-enabled/{0}.conf /etc/nginx/sites-available/{0}.conf".format(conta), warn=True)
     conn.sudo("rm -f /etc/sudoers.d/{0}".format(conta))
     conn.sudo("supervisorctl stop {0}:*".format(conta), warn=True)
     conn.sudo("supervisorctl stop {0}".format(conta), warn=True)
     conn.sudo("userdel -r {0}".format(conta))
     conn.sudo("supervisorctl reread", warn=True)
     conn.sudo("supervisorctl update", warn=True)
+    conn.sudo("nginx -t && systemctl reload nginx", warn=True)
 
 
 @task
@@ -918,14 +940,17 @@ def migrate_account(c, conta=None):
     supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
     supervisor_dest = "{0}/{1}.conf".format(supervisor_dir, conta)
     supervisor_conf_path = _SUPERVISOR_CONF_PATH_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/supervisord.conf")
+    nginx_avail = "/etc/nginx/sites-available/{0}.conf".format(conta)
+    nginx_enabled = "/etc/nginx/sites-enabled/{0}.conf".format(conta)
     conn.sudo("mkdir -p {0}".format(backup_dir))
     conn.sudo("test -f /home/{0}/supervisor.ini && cp /home/{0}/supervisor.ini {1}/supervisor.ini || true".format(conta, backup_dir))
     conn.sudo("test -f {0} && cp {0} {1}/{2}.conf || true".format(supervisor_dest, backup_dir, conta))
     conn.sudo("test -f /home/{0}/nginx.conf && cp /home/{0}/nginx.conf {1}/nginx.conf || true".format(conta, backup_dir))
+    conn.sudo("test -f {0} && cp {0} {1}/nginx_{2}.conf || true".format(nginx_avail, backup_dir, conta))
     conn.sudo("test -f /etc/sudoers.d/{0} && cp /etc/sudoers.d/{0} {1}/sudoers || true".format(conta, backup_dir))
     log("Backup de segurança criado em {0}".format(backup_dir), green)
 
-    # 2. Instalação do supervisorctl-restricted e endurecimento do Supervisor (root-only)
+    # 2. Instalação do supervisorctl-restricted e endurecimento do Supervisor e Nginx (root-only)
     _install_supervisorctl_restricted(conn)
     conn.sudo("mkdir -p {0}".format(supervisor_dir))
     conn.sudo("chown root:root {0}".format(supervisor_dir))
@@ -942,6 +967,16 @@ def migrate_account(c, conta=None):
             conta, supervisor_dest
         )
     )
+    # Migra /home/{conta}/nginx.conf para /etc/nginx/sites-available/{conta}.conf (root:{conta} 640) + symlink em sites-enabled
+    conn.sudo("mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled")
+    conn.sudo("chown root:root /etc/nginx/sites-available /etc/nginx/sites-enabled")
+    conn.sudo("chmod 755 /etc/nginx/sites-available /etc/nginx/sites-enabled")
+    conn.sudo(
+        "if [ -f /home/{0}/nginx.conf ]; then cp /home/{0}/nginx.conf {1} && chown root:{0} {1} && chmod 640 {1} && ln -sfn {1} {2} && rm -f /home/{0}/nginx.conf; fi".format(
+            conta, nginx_avail, nginx_enabled
+        )
+    )
+    conn.sudo("test -f /etc/nginx/nginx.conf && sed -i '/include \\/home\\/\\*\\/nginx\\.conf;/d' /etc/nginx/nginx.conf || true")
 
     # 3. Criação da regra de sudoers restrita
     cfg.conta = conta
@@ -966,9 +1001,10 @@ def migrate_account(c, conta=None):
     conn.sudo("test -d /home/{0}/.ssh && chmod 700 /home/{0}/.ssh || true".format(conta))
     conn.sudo("test -f /home/{0}/.ssh/authorized_keys && chmod 600 /home/{0}/.ssh/authorized_keys || true".format(conta))
 
-    # 5. Reread e update no Supervisor (sem reiniciar processos ativos dos demais projetos)
+    # 5. Reread e update no Supervisor e reload no Nginx (sem reiniciar processos ativos dos demais projetos)
     conn.sudo("supervisorctl reread")
     conn.sudo("supervisorctl update")
+    conn.sudo("nginx -t && systemctl reload nginx", warn=True)
 
     # 7. Teste de status restrito
     log("Testando controle restrito do Supervisor:", green)
@@ -993,7 +1029,7 @@ def migrate_all_projects(c, yes=False):
     migrated = []
     for u in users:
         chk = conn.sudo(
-            "test -f /home/{0}/supervisor.ini || test -f {1}/{0}.conf || test -f /home/{0}/nginx.conf".format(
+            "test -f /home/{0}/supervisor.ini || test -f {1}/{0}.conf || test -f /home/{0}/nginx.conf || test -f /etc/nginx/sites-available/{0}.conf".format(
                 u, supervisor_dir
             ),
             warn=True,
@@ -1029,6 +1065,8 @@ def rollback_migration(c, conta=None):
 
     supervisor_dir = _SUPERVISOR_CONF_DIR_BY_FAMILY.get(cfg.os_family, "/etc/supervisor/conf.d")
     supervisor_dest = "{0}/{1}.conf".format(supervisor_dir, conta)
+    nginx_avail = "/etc/nginx/sites-available/{0}.conf".format(conta)
+    nginx_enabled = "/etc/nginx/sites-enabled/{0}.conf".format(conta)
 
     res = conn.sudo("ls -d /home/{0}/.backup_migration_* 2>/dev/null | sort | tail -n 1".format(conta), hide=True, warn=True)
     if res.ok and res.stdout.strip():
@@ -1039,8 +1077,14 @@ def rollback_migration(c, conta=None):
                 last_backup, conta, supervisor_dest
             )
         )
+        conn.sudo(
+            "if [ -f {0}/nginx_{1}.conf ]; then cp {0}/nginx_{1}.conf {2} && chown root:{1} {2} && chmod 640 {2} && ln -sfn {2} {3}; elif [ -f {0}/nginx.conf ]; then cp {0}/nginx.conf {2} && chown root:{1} {2} && chmod 640 {2} && ln -sfn {2} {3}; fi".format(
+                last_backup, conta, nginx_avail, nginx_enabled
+            )
+        )
         conn.sudo("test -f {0}/sudoers && cp {0}/sudoers /etc/sudoers.d/{1} || true".format(last_backup, conta))
         conn.sudo("supervisorctl reread && supervisorctl update", warn=True)
+        conn.sudo("nginx -t && systemctl reload nginx", warn=True)
         log("✔ Arquivos restaurados a partir do backup.", green)
     else:
         log("AVISO: Nenhum diretório de backup automático foi localizado.", yellow)

@@ -208,6 +208,10 @@ def test_migrate_account_creates_backup_and_sets_restricted_isolation(server_fab
     assert any("cp /home/legacysite/supervisor.ini /home/legacysite/.backup_migration_" in c for c in sudo_calls)
     assert any("cp /home/legacysite/supervisor.ini /etc/supervisor/conf.d/legacysite.conf" in c for c in sudo_calls)
     assert any("chown root:root /etc/supervisor/conf.d/legacysite.conf" in c for c in sudo_calls)
+    assert any("cp /home/legacysite/nginx.conf /etc/nginx/sites-available/legacysite.conf" in c for c in sudo_calls)
+    assert any("chown root:legacysite /etc/nginx/sites-available/legacysite.conf" in c for c in sudo_calls)
+    assert any("chmod 640 /etc/nginx/sites-available/legacysite.conf" in c for c in sudo_calls)
+    assert any("ln -sfn /etc/nginx/sites-available/legacysite.conf /etc/nginx/sites-enabled/legacysite.conf" in c for c in sudo_calls)
     assert any("chmod 0700 /var/run/supervisor.sock" in c for c in sudo_calls)
     assert "chmod 750 /home/legacysite" in sudo_calls
     assert "usermod -a -G legacysite www-data" in sudo_calls
@@ -215,6 +219,7 @@ def test_migrate_account_creates_backup_and_sets_restricted_isolation(server_fab
     assert "chmod 0440 /etc/sudoers.d/legacysite" in sudo_calls
     assert "supervisorctl reread" in sudo_calls
     assert "supervisorctl update" in sudo_calls
+    assert "nginx -t && systemctl reload nginx" in sudo_calls
     assert not any("systemctl restart supervisor" in c for c in sudo_calls)
 
 
@@ -274,8 +279,9 @@ def test_supervisor_configs_isolated_in_root_only_conf_d(inc_dir):
     )
     assert "files = /etc/supervisord.d/*.conf" in sup_fedora
 
-    # Nginx inclui arquivos nginx.conf da home dos usuários
-    assert "include /home/*/nginx.conf;" in nginx_conf
+    # Nginx lê exclusivamente de diretórios controlados pelo root (nunca /home/*/nginx.conf)
+    assert "include /etc/nginx/sites-enabled/*;" in nginx_conf
+    assert "include /home/*/nginx.conf;" not in nginx_conf
 
 
 def test_deploy_project_A_does_not_interrupt_project_B(client_fabfile, monkeypatch):

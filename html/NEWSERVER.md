@@ -73,7 +73,7 @@ O procedimento de migração:
 - Instala o `/usr/local/bin/supervisorctl-restricted`
 - Ajusta a permissão do diretório para `chmod 750` e adiciona `www-data` ao grupo
 - Configura o arquivo `/etc/sudoers.d/{conta}` com permissão mínima (0440)
-- Migra a configuração do Supervisor para diretório exclusivo do `root` (`/etc/supervisor/conf.d/{conta}.conf`, `root:root`, `644`) e protege o socket em `chmod 0700`
+- Migra o Supervisor para `/etc/supervisor/conf.d/{conta}.conf` (`root:root`, `644`), o Nginx para `/etc/nginx/sites-available/{conta}.conf` (`root:{conta}`, `640`, com symlink em `sites-enabled/`) e protege o socket em `chmod 0700`
 - Executa `supervisorctl reread && supervisorctl update` sem reiniciar outros serviços
 
 #### Reverter em caso de imprevisto:
