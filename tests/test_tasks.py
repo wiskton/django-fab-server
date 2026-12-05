@@ -12,6 +12,7 @@ EXPECTED_ROOT_TASKS = {
     "supervisor-stop", "update-local", "update-server", "upgrade-local",
     "upgrade-server", "upload-public-key", "userdel", "install-ssl",
     "install-mysql-deps", "migrate-account", "migrate-all-projects", "rollback-migration",
+    "harden-server",
 }
 
 EXPECTED_PROJETO_TASKS = {

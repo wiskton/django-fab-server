@@ -399,3 +399,45 @@ def test_client_fix_supervisor_writes_to_root_only_conf_d(client_fabfile, monkey
     assert "supervisorctl reread" in root_calls
     assert "supervisorctl update" in root_calls
 
+
+def test_harden_server_configures_nginx_ratelimit_and_fail2ban(server_fabfile, monkeypatch):
+    """Garante que `fab harden-server` instala Fail2ban, aplica rate-limit global de logins
+    no Nginx e ativa as jails sshd, nginx-scanner-bots e nginx-limit-req."""
+    sudo_calls = []
+    put_calls = []
+
+    class FakeResult:
+        def __init__(self, ok=True, stdout=""):
+            self.ok = ok
+            self.failed = not ok
+            self.stdout = stdout
+
+    def fake_sudo(_self, cmd, *a, **kw):
+        sudo_calls.append(cmd)
+        return FakeResult(ok=True)
+
+    def fake_put(_self, local, remote=None, *a, **kw):
+        data = local.getvalue().decode("utf-8", errors="replace") if hasattr(local, "getvalue") else ""
+        put_calls.append((remote, data))
+
+    monkeypatch.setattr(Connection, "sudo", fake_sudo)
+    monkeypatch.setattr(Connection, "put", fake_put)
+    server_fabfile.get_connection.cache_clear()
+
+    try:
+        server_fabfile.harden_server(Context())
+    finally:
+        server_fabfile.get_connection.cache_clear()
+
+    assert any("/etc/nginx/conf.d/security.conf" in c for c in sudo_calls)
+    assert "nginx -t" in sudo_calls
+    assert "systemctl reload nginx" in sudo_calls
+    assert any("fail2ban" in c for c in sudo_calls)
+    assert any("/etc/fail2ban/filter.d/nginx-scanner-bots.conf" in c for c in sudo_calls)
+    assert any("/etc/fail2ban/filter.d/nginx-limit-req.conf" in c for c in sudo_calls)
+    assert any("/etc/fail2ban/jail.local" in c for c in sudo_calls)
+    assert "systemctl enable --now fail2ban" in sudo_calls
+    assert "systemctl restart fail2ban" in sudo_calls
+    assert any("zone=login_limit" in content for _, content in put_calls)
+    assert any("[nginx-scanner-bots]" in content for _, content in put_calls)
+

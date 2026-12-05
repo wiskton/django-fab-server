@@ -332,6 +332,13 @@ _SUPERVISOR_CONF_DIR_BY_FAMILY = {
     "arch": "/etc/supervisor.d",
 }
 
+_FAIL2BAN_BANACTION_BY_FAMILY = {
+    "debian": "ufw",
+    "fedora": "firewallcmd-rich-rules",
+    "rhel": "firewallcmd-rich-rules",
+    "arch": "nftables-multiport",
+}
+
 # FTP: proftpd não tem pacote oficial no Arch (só AUR) -- usa vsftpd lá
 _FTP_BY_FAMILY = {
     "debian": {
@@ -576,11 +583,42 @@ def newserver(c):
     conn.sudo("sed -i 's/^UMASK.*/UMASK\\t\\t027/' /etc/login.defs 2>/dev/null || true")
     conn.sudo("grep -q 'DIR_MODE=0750' /etc/adduser.conf 2>/dev/null && sed -i 's/^#\\?DIR_MODE=.*/DIR_MODE=0750/' /etc/adduser.conf || echo 'DIR_MODE=0750' >> /etc/adduser.conf 2>/dev/null || true")
 
+    # rate-limit global de logins no Nginx + Fail2ban (SSH + Nginx bots/força bruta)
+    harden_server(c)
+
     if cfg.db_password:
         log("Anote a senha do banco de dados: {0}".format(cfg.db_password), green)
 
     log("Reiniciando a máquina", yellow)
     reboot(c)
+
+
+@task
+def harden_server(c):
+    """Configura rate-limit global de logins no Nginx e instala/configura Fail2ban (SSH + Nginx bots/força bruta)."""
+    log("Aplicando hardening de rede/HTTP (Nginx rate-limit + Fail2ban)", yellow)
+    conn = get_connection()
+
+    # 1. Rate-limit global para rotas de login/admin/painéis no Nginx
+    conn.sudo("mkdir -p /etc/nginx/conf.d")
+    write_file("nginx_security.conf", "/etc/nginx/conf.d/security.conf")
+    conn.sudo("chown root:root /etc/nginx/conf.d/security.conf")
+    conn.sudo("chmod 644 /etc/nginx/conf.d/security.conf")
+    conn.sudo("nginx -t")
+    conn.sudo("systemctl reload nginx", warn=True)
+
+    # 2. Fail2ban (SSH + bots escaneando .env/wp-login + força bruta 429)
+    _install(c, "fail2ban")
+    cfg.fail2ban_banaction = _FAIL2BAN_BANACTION_BY_FAMILY.get(cfg.os_family, "ufw")
+    conn.sudo("mkdir -p /etc/fail2ban/filter.d")
+    write_file("fail2ban_nginx_scanner.conf", "/etc/fail2ban/filter.d/nginx-scanner-bots.conf")
+    write_file("fail2ban_nginx_limit_req.conf", "/etc/fail2ban/filter.d/nginx-limit-req.conf")
+    write_file("fail2ban_jail.local", "/etc/fail2ban/jail.local")
+    conn.sudo("chown root:root /etc/fail2ban/jail.local /etc/fail2ban/filter.d/nginx-scanner-bots.conf /etc/fail2ban/filter.d/nginx-limit-req.conf")
+    conn.sudo("chmod 644 /etc/fail2ban/jail.local /etc/fail2ban/filter.d/nginx-scanner-bots.conf /etc/fail2ban/filter.d/nginx-limit-req.conf")
+    conn.sudo("systemctl enable --now fail2ban")
+    conn.sudo("systemctl restart fail2ban")
+    log("✔ Hardening aplicado: rate-limit de logins no Nginx + Fail2ban (sshd, nginx-scanner-bots, nginx-limit-req).", green)
 
 
 @task

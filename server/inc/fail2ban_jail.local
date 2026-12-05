@@ -1,0 +1,35 @@
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1
+bantime = 2h
+findtime = 10m
+maxretry = 5
+banaction = {{ fail2ban_banaction | default('ufw') }}
+
+[sshd]
+enabled = true
+backend = systemd
+port = ssh
+maxretry = 5
+bantime = 2h
+
+[nginx-scanner-bots]
+enabled = true
+backend = auto
+port = http,https
+filter = nginx-scanner-bots
+logpath = /var/log/nginx/access.log
+          /home/*/logs/access.log
+maxretry = 5
+findtime = 10m
+bantime = 6h
+
+[nginx-limit-req]
+enabled = true
+backend = auto
+port = http,https
+filter = nginx-limit-req
+logpath = /var/log/nginx/error.log
+          /home/*/logs/error.log
+maxretry = 5
+findtime = 5m
+bantime = 2h

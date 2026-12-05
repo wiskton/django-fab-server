@@ -188,6 +188,7 @@ fab --list
 | `fab migrate-all-projects` | Detecta todos os projetos no servidor e migra um a um com backup automático |
 | `fab rollback-migration` | Restaura as permissões anteriores e arquivos a partir do backup automático gerado na migração |
 | `fab install-ssl` | Instala Certbot e ativa certificado Let's Encrypt para o domínio |
+| `fab harden-server` | Instala/configura Fail2ban (`sshd`, `nginx-scanner-bots`, `nginx-limit-req`) e rate-limit global de logins no Nginx (`/etc/nginx/conf.d/security.conf`) |
 | `fab nginx-reload` | Valida com `nginx -t` e recarrega o Nginx sem derrubar conexões ativas |
 
 ---

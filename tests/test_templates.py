@@ -102,3 +102,30 @@ def test_supervisor_node_ini_uses_command_and_port(inc_dir):
 
 def test_inc_dir_has_no_leftover_django17_template(inc_dir):
     assert not (inc_dir / "supervisor_django17.ini").exists()
+
+
+def test_security_templates_define_login_rate_limit_and_fail2ban_jails(inc_dir):
+    env = _jinja_env(inc_dir)
+    nginx_sec = env.get_template("nginx_security.conf").render(**SAMPLE_CONTEXT)
+    assert "zone=login_limit:" in nginx_sec
+    assert "zone=panel_token_limit:" in nginx_sec
+    assert "limit_req_status 429;" in nginx_sec
+    assert "limit_req zone=login_limit" in nginx_sec
+
+    jail = env.get_template("fail2ban_jail.local").render(**SAMPLE_CONTEXT)
+    assert "[sshd]" in jail
+    assert "[nginx-scanner-bots]" in jail
+    assert "[nginx-limit-req]" in jail
+    assert "banaction = ufw" in jail
+
+    jail_fedora = env.get_template("fail2ban_jail.local").render(
+        fail2ban_banaction="firewallcmd-rich-rules"
+    )
+    assert "banaction = firewallcmd-rich-rules" in jail_fedora
+
+    scanner_filter = env.get_template("fail2ban_nginx_scanner.conf").render(**SAMPLE_CONTEXT)
+    assert "wp-login" in scanner_filter
+    assert r"\.env" in scanner_filter
+
+    req_filter = env.get_template("fail2ban_nginx_limit_req.conf").render(**SAMPLE_CONTEXT)
+    assert "login_limit" in req_filter
