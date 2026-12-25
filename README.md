@@ -188,7 +188,7 @@ fab --list
 | `fab migrate-all-projects` | Detecta todos os projetos no servidor e migra um a um com backup automático |
 | `fab rollback-migration` | Restaura as permissões anteriores e arquivos a partir do backup automático gerado na migração |
 | `fab install-ssl` | Instala Certbot e ativa certificado Let's Encrypt para o domínio |
-| `fab harden-server` | Instala/configura Fail2ban (`sshd`, `nginx-scanner-bots`, `nginx-limit-req`) e rate-limit global de logins no Nginx (`/etc/nginx/conf.d/security.conf`) |
+| `fab harden-server` | Aplica hardening completo: Nginx (rate-limit global de logins + bloqueio de acesso direto por IP), Fail2ban (`sshd`, `nginx-scanner-bots`, `nginx-limit-req`), firewall (UFW/firewalld), SSH apenas por chave, desativação de FTP, `.env` em `600`, rotação semanal de `/home/*/logs/*.log` (compressão + 14 dias), swap persistente (4 GB, `swappiness=10`), `certbot.timer` e atualizações automáticas |
 | `fab nginx-reload` | Valida com `nginx -t` e recarrega o Nginx sem derrubar conexões ativas |
 
 ---
@@ -324,7 +324,9 @@ Os comandos `fab restart` e `fab status` gerenciam o grupo `{conta}:*` de forma 
 | **Paradas globais acidentais** | `shutdown`, `reload`, `update` e alvos globais (`all`, `*`) são estritamente bloqueados para usuários comuns. |
 | **Processos zumbis / órfãos** | `stopasgroup=true` e `killasgroup=true` encerram a árvore inteira de processos na reinicialização. |
 | **Injeção de comandos shell** | `supervisorctl-restricted` usa `subprocess.run` com array de argumentos (sem `shell=True`) e sanitização de regex. |
-| **Exposição de arquivos sensíveis** | Nginx bloqueia arquivos ocultos (`.env`, `.git`). `umask 027` no login garante permissão `640` em novos arquivos. |
+| **Exposição de arquivos sensíveis** | Nginx bloqueia arquivos ocultos (`.env`, `.git`). `umask 027` no login garante permissão `640` em novos arquivos e `harden-server`/`migrate-account` garantem `chmod 600` em `.env*`. |
+| **Acesso direto por IP / SSH / FTP** | Vhost default do Nginx retorna `444`, firewall UFW/firewalld libera apenas 22/80/443, SSH aceita apenas chave pública (quando `authorized_keys` existe) e FTP é desativado por padrão. |
+| **Crescimento de logs e estabilidade** | `logrotate` semanal de `/home/*/logs/*.log` com compressão e retenção de 14 dias (`copytruncate`), swap persistente de 4 GB (`swappiness=10`), `certbot.timer` e atualizações automáticas de segurança. |
 
 ---
 
@@ -337,7 +339,7 @@ pip install pytest
 pytest
 ```
 
-**115 testes passando (100% de sucesso)**, cobrindo:
+**123 testes passando (100% de sucesso)**, cobrindo:
 - Autorização e rejeição de acessos indevidos no `supervisorctl-restricted`
 - Validação estrita de alvos e sanitização contra shell injection
 - Permissões de isolamento (750), sudoers (0440) e socket unix (0700)

@@ -129,3 +129,39 @@ def test_security_templates_define_login_rate_limit_and_fail2ban_jails(inc_dir):
 
     req_filter = env.get_template("fail2ban_nginx_limit_req.conf").render(**SAMPLE_CONTEXT)
     assert "login_limit" in req_filter
+
+
+def test_hardening_and_maintenance_templates_render_expected_rules(inc_dir):
+    env = _jinja_env(inc_dir)
+
+    logrotate = env.get_template("logrotate_home_logs.conf").render(**SAMPLE_CONTEXT)
+    assert "/home/*/logs/*.log" in logrotate
+    assert "weekly" in logrotate
+    assert "rotate 2" in logrotate
+    assert "maxage 14" in logrotate
+    assert "compress" in logrotate
+    assert "copytruncate" in logrotate
+    assert "su root adm" in logrotate
+
+    logrotate_fedora = env.get_template("logrotate_home_logs.conf").render(logrotate_group="root")
+    assert "su root root" in logrotate_fedora
+
+    default_deny = env.get_template("nginx_default_deny.conf").render(**SAMPLE_CONTEXT)
+    assert "listen 80 default_server;" in default_deny
+    assert "server_name _;" in default_deny
+    assert "return 444;" in default_deny
+
+    sshd = env.get_template("sshd_hardening.conf").render(**SAMPLE_CONTEXT)
+    assert "PermitRootLogin prohibit-password" in sshd
+    assert "PasswordAuthentication no" in sshd
+    assert "KbdInteractiveAuthentication no" in sshd
+    assert "PubkeyAuthentication yes" in sshd
+
+    sysctl_swap = env.get_template("sysctl_swap.conf").render(**SAMPLE_CONTEXT)
+    assert "vm.swappiness=10" in sysctl_swap
+    assert "vm.vfs_cache_pressure=50" in sysctl_swap
+
+    auto_upgrades = env.get_template("apt_auto_upgrades.conf").render(**SAMPLE_CONTEXT)
+    assert 'APT::Periodic::Update-Package-Lists "1";' in auto_upgrades
+    assert 'APT::Periodic::Unattended-Upgrade "1";' in auto_upgrades
+

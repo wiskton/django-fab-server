@@ -339,6 +339,20 @@ _FAIL2BAN_BANACTION_BY_FAMILY = {
     "arch": "nftables-multiport",
 }
 
+_LOGROTATE_GROUP_BY_FAMILY = {
+    "debian": "adm",
+    "fedora": "root",
+    "rhel": "root",
+    "arch": "root",
+}
+
+_SSH_SERVICE_BY_FAMILY = {
+    "debian": "ssh",
+    "fedora": "sshd",
+    "rhel": "sshd",
+    "arch": "sshd",
+}
+
 # FTP: proftpd não tem pacote oficial no Arch (só AUR) -- usa vsftpd lá
 _FTP_BY_FAMILY = {
     "debian": {
@@ -594,22 +608,32 @@ def newserver(c):
 
 
 @task
-def harden_server(c):
-    """Configura rate-limit global de logins no Nginx e instala/configura Fail2ban (SSH + Nginx bots/força bruta)."""
-    log("Aplicando hardening de rede/HTTP (Nginx rate-limit + Fail2ban)", yellow)
+def harden_server(c, swap_gb=4, swappiness=10, disable_ftp=True):
+    """Aplica hardening completo do servidor: Nginx (rate-limit + bloqueio de acesso por IP),
+    Fail2ban, Firewall (UFW/firewalld), SSH por chave, desativação de FTP, .env 600,
+    rotação semanal de logs (/home/*/logs/*.log), swap persistente, renovação Certbot e
+    atualizações automáticas."""
+    log("Aplicando hardening completo do servidor", yellow)
     conn = get_connection()
+    family = cfg.os_family
 
-    # 1. Rate-limit global para rotas de login/admin/painéis no Nginx
-    conn.sudo("mkdir -p /etc/nginx/conf.d")
+    # 1. Nginx: rate-limit global para rotas de login/admin/painéis + bloqueio de acesso direto por IP
+    conn.sudo("mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled")
     write_file("nginx_security.conf", "/etc/nginx/conf.d/security.conf")
     conn.sudo("chown root:root /etc/nginx/conf.d/security.conf")
     conn.sudo("chmod 644 /etc/nginx/conf.d/security.conf")
+
+    write_file("nginx_default_deny.conf", "/etc/nginx/sites-available/default")
+    conn.sudo("chown root:root /etc/nginx/sites-available/default")
+    conn.sudo("chmod 644 /etc/nginx/sites-available/default")
+    conn.sudo("ln -sfn /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default")
+
     conn.sudo("nginx -t")
     conn.sudo("systemctl reload nginx", warn=True)
 
     # 2. Fail2ban (SSH + bots escaneando .env/wp-login + força bruta 429)
     _install(c, "fail2ban")
-    cfg.fail2ban_banaction = _FAIL2BAN_BANACTION_BY_FAMILY.get(cfg.os_family, "ufw")
+    cfg.fail2ban_banaction = _FAIL2BAN_BANACTION_BY_FAMILY.get(family, "ufw")
     conn.sudo("mkdir -p /etc/fail2ban/filter.d")
     write_file("fail2ban_nginx_scanner.conf", "/etc/fail2ban/filter.d/nginx-scanner-bots.conf")
     write_file("fail2ban_nginx_limit_req.conf", "/etc/fail2ban/filter.d/nginx-limit-req.conf")
@@ -618,7 +642,82 @@ def harden_server(c):
     conn.sudo("chmod 644 /etc/fail2ban/jail.local /etc/fail2ban/filter.d/nginx-scanner-bots.conf /etc/fail2ban/filter.d/nginx-limit-req.conf")
     conn.sudo("systemctl enable --now fail2ban")
     conn.sudo("systemctl restart fail2ban")
-    log("✔ Hardening aplicado: rate-limit de logins no Nginx + Fail2ban (sshd, nginx-scanner-bots, nginx-limit-req).", green)
+
+    # 3. Firewall (UFW no Debian/Ubuntu, firewalld no Fedora/RHEL)
+    if family == "debian":
+        _install(c, "ufw")
+        conn.sudo("ufw default deny incoming")
+        conn.sudo("ufw default allow outgoing")
+        conn.sudo("ufw allow 22/tcp comment 'SSH'")
+        conn.sudo("ufw allow 80/tcp comment 'HTTP Nginx'")
+        conn.sudo("ufw allow 443/tcp comment 'HTTPS Nginx'")
+        conn.sudo("ufw --force enable")
+    elif family in ("fedora", "rhel"):
+        _install(c, "firewalld")
+        conn.sudo("systemctl enable --now firewalld")
+        conn.sudo("firewall-cmd --permanent --add-service=ssh")
+        conn.sudo("firewall-cmd --permanent --add-service=http")
+        conn.sudo("firewall-cmd --permanent --add-service=https")
+        conn.sudo("firewall-cmd --reload")
+
+    # 4. SSH apenas por chave (somente se já existir chave autorizada para o root, evitando lockout)
+    key_check = conn.sudo("test -s /root/.ssh/authorized_keys", warn=True, hide=True)
+    if key_check and getattr(key_check, "ok", False):
+        conn.sudo("mkdir -p /etc/ssh/sshd_config.d")
+        write_file("sshd_hardening.conf", "/etc/ssh/sshd_config.d/00-hardening.conf")
+        conn.sudo("chown root:root /etc/ssh/sshd_config.d/00-hardening.conf")
+        conn.sudo("chmod 644 /etc/ssh/sshd_config.d/00-hardening.conf")
+        ssh_service = _SSH_SERVICE_BY_FAMILY.get(family, "sshd")
+        conn.sudo("sshd -t && systemctl reload {0}".format(ssh_service), warn=True)
+    else:
+        log("AVISO: /root/.ssh/authorized_keys vazio ou ausente — mantendo autenticação SSH atual para evitar bloqueio.", yellow)
+
+    # 5. Desativar FTP (ProFTPD/vsftpd) por padrão (SFTP sobre SSH já substitui FTP com segurança)
+    if disable_ftp:
+        ftp_service = _FTP_BY_FAMILY.get(family, {}).get("service", "proftpd")
+        conn.sudo("systemctl disable --now {0}".format(ftp_service), warn=True)
+
+    # 6. Permissões estritas (600) em arquivos .env das aplicações em /home/*
+    conn.sudo("find /home -maxdepth 4 -type f \\( -name '.env' -o -name '.env.*' \\) -exec chmod 600 {} + 2>/dev/null || true")
+
+    # 7. Rotação semanal de /home/*/logs/*.log com compressão e retenção de 14 dias
+    cfg.logrotate_group = _LOGROTATE_GROUP_BY_FAMILY.get(family, "root")
+    conn.sudo("mkdir -p /etc/logrotate.d")
+    write_file("logrotate_home_logs.conf", "/etc/logrotate.d/home-logs")
+    conn.sudo("chown root:root /etc/logrotate.d/home-logs")
+    conn.sudo("chmod 644 /etc/logrotate.d/home-logs")
+
+    # 8. Swap persistente (padrão 4 GB) + vm.swappiness=10
+    swap_gb_int = int(swap_gb)
+    if swap_gb_int > 0:
+        conn.sudo(
+            "if ! swapon --show | grep -q .; then "
+            "(fallocate -l {0}G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count={1}) && "
+            "chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile; "
+            "fi".format(swap_gb_int, swap_gb_int * 1024)
+        )
+        conn.sudo("grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab")
+    cfg.swap_swappiness = int(swappiness)
+    conn.sudo("mkdir -p /etc/sysctl.d")
+    write_file("sysctl_swap.conf", "/etc/sysctl.d/99-swap-tuning.conf")
+    conn.sudo("chown root:root /etc/sysctl.d/99-swap-tuning.conf")
+    conn.sudo("chmod 644 /etc/sysctl.d/99-swap-tuning.conf")
+    conn.sudo("sysctl -p /etc/sysctl.d/99-swap-tuning.conf", warn=True)
+
+    # 9. Renovação automática de certificados SSL e atualizações automáticas de segurança
+    conn.sudo("systemctl enable --now certbot.timer 2>/dev/null || true", warn=True)
+    if family == "debian":
+        _install(c, "unattended-upgrades")
+        conn.sudo("mkdir -p /etc/apt/apt.conf.d")
+        write_file("apt_auto_upgrades.conf", "/etc/apt/apt.conf.d/20auto-upgrades")
+        conn.sudo("chown root:root /etc/apt/apt.conf.d/20auto-upgrades")
+        conn.sudo("chmod 644 /etc/apt/apt.conf.d/20auto-upgrades")
+        conn.sudo("systemctl enable --now unattended-upgrades", warn=True)
+    elif family in ("fedora", "rhel"):
+        _install(c, "dnf-automatic")
+        conn.sudo("systemctl enable --now dnf-automatic.timer", warn=True)
+
+    log("✔ Hardening aplicado: Nginx (rate-limit + deny IP), Fail2ban, Firewall, SSH por chave, FTP desativado, .env 600, logrotate semanal (14d), swap persistente e atualizações automáticas.", green)
 
 
 @task
@@ -1033,11 +1132,12 @@ def migrate_account(c, conta=None):
     conn.sudo("grep -q 'umask 027' /home/{0}/.bashrc 2>/dev/null || echo 'umask 027' >> /home/{0}/.bashrc".format(conta))
     conn.sudo("grep -q 'umask 027' /home/{0}/.profile 2>/dev/null || echo 'umask 027' >> /home/{0}/.profile".format(conta))
 
-    # Ajusta permissões em logs e .ssh
+    # Ajusta permissões em logs, .ssh e arquivos .env (600)
     conn.sudo("test -d /home/{0}/logs && chmod 750 /home/{0}/logs || true".format(conta))
     conn.sudo("test -d /home/{0}/logs && chmod 640 /home/{0}/logs/*.log 2>/dev/null || true".format(conta))
     conn.sudo("test -d /home/{0}/.ssh && chmod 700 /home/{0}/.ssh || true".format(conta))
     conn.sudo("test -f /home/{0}/.ssh/authorized_keys && chmod 600 /home/{0}/.ssh/authorized_keys || true".format(conta))
+    conn.sudo("find /home/{0} -maxdepth 4 -type f \\( -name '.env' -o -name '.env.*' \\) -exec chmod 600 {{}} + 2>/dev/null || true".format(conta))
 
     # 5. Reread e update no Supervisor e reload no Nginx (sem reiniciar processos ativos dos demais projetos)
     conn.sudo("supervisorctl reread")

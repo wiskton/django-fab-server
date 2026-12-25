@@ -440,4 +440,52 @@ def test_harden_server_configures_nginx_ratelimit_and_fail2ban(server_fabfile, m
     assert "systemctl restart fail2ban" in sudo_calls
     assert any("zone=login_limit" in content for _, content in put_calls)
     assert any("[nginx-scanner-bots]" in content for _, content in put_calls)
+    # Bloqueio de acesso direto por IP
+    assert any("/etc/nginx/sites-available/default" in c for c in sudo_calls)
+    assert any("return 444;" in content for _, content in put_calls)
+    # UFW, SSH por chave, desativacao do ProFTPD e .env 600
+    assert "ufw allow 22/tcp comment 'SSH'" in sudo_calls
+    assert "ufw --force enable" in sudo_calls
+    assert any("/etc/ssh/sshd_config.d/00-hardening.conf" in c for c in sudo_calls)
+    assert "systemctl disable --now proftpd" in sudo_calls
+    assert any("-name '.env'" in c and "chmod 600" in c for c in sudo_calls)
+    # Rotacao semanal de logs (14 dias), swap 4GB + swappiness=10, certbot e unattended-upgrades
+    assert any("/etc/logrotate.d/home-logs" in c for c in sudo_calls)
+    assert any("maxage 14" in content and "weekly" in content for _, content in put_calls)
+    assert any("/swapfile" in c and "4G" in c for c in sudo_calls)
+    assert any("/etc/sysctl.d/99-swap-tuning.conf" in c for c in sudo_calls)
+    assert any("vm.swappiness=10" in content for _, content in put_calls)
+    assert any("certbot.timer" in c for c in sudo_calls)
+    assert any("unattended-upgrades" in c for c in sudo_calls)
+    assert any("/etc/apt/apt.conf.d/20auto-upgrades" in c for c in sudo_calls)
+
+
+def test_harden_server_skips_ssh_password_disable_without_authorized_keys(server_fabfile, monkeypatch):
+    """Evita lockout: nao aplica 00-hardening.conf no SSH se /root/.ssh/authorized_keys estiver ausente."""
+    sudo_calls = []
+
+    class FakeResult:
+        def __init__(self, ok=True, stdout=""):
+            self.ok = ok
+            self.failed = not ok
+            self.stdout = stdout
+
+    def fake_sudo(_self, cmd, *a, **kw):
+        sudo_calls.append(cmd)
+        if "authorized_keys" in cmd:
+            return FakeResult(ok=False)
+        return FakeResult(ok=True)
+
+    monkeypatch.setattr(Connection, "sudo", fake_sudo)
+    monkeypatch.setattr(Connection, "put", lambda *a, **kw: None)
+    server_fabfile.get_connection.cache_clear()
+
+    try:
+        server_fabfile.harden_server(Context(), disable_ftp=False)
+    finally:
+        server_fabfile.get_connection.cache_clear()
+
+    assert not any("00-hardening.conf" in c for c in sudo_calls)
+    assert not any("systemctl disable --now proftpd" in c for c in sudo_calls)
+
 
